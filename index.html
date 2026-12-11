@@ -2290,7 +2290,7 @@ function fieldActors(c,team,time,bb,cam,action){
   BALLP=bb;
   const dx=cam?W/2/cam.z+34:500,dy=cam?H/2/cam.z+40:900;
   for(const e of team.filter(e=>!cam||(Math.abs(e.x-cam.x)<dx&&Math.abs(e.y-cam.y)<dy)).sort((a,b)=>FLIPD?b.y-a.y:a.y-b.y))
-    drawP(c,e,1,time,action);
+    drawP(c,e,cam&&cameraMode==='Close'?clamp(1.12/cam.z,1,1.28):1,time,action);
 }
 function aimGuide(c,x,y,vx,vy,pow,L,extension,t,run){
   const a=Math.atan2(vy,vx),col=pow>=.98?'#ffac65':pow>.6?SUN:MINT;
@@ -2946,7 +2946,8 @@ function Scene(type,o,done){
     const followBall=rp||sc.ph==='fly'||sc.ph==='after'||sc.ph==='mate'||sc.ph==='tk'||sc.ph==='rn';
     const celebrating=sc.ph==='after'&&sc.res==='goal'&&shooter!=='opp'&&!o.drill&&resT>.42;
     const close=type==='pen'||sc.vr==='scr',set=type==='corner'||type==='fk';
-    let tx=fm.x,ty=fm.y,z=close?1.32:1.04;
+    const tight=cameraMode==='Close',wide=cameraMode==='Wide';
+    let tx=fm.x,ty=fm.y,z=wide?1.04:close?(tight?1.58:1.36):(tight?1.36:1.15);
     // Frame the goal and wide runners together. Keep the full pass lane on screen in defence.
     if(!followBall){
       let x0=Math.min(fm.x,bb.x),x1=Math.max(fm.x,bb.x);
@@ -2957,8 +2958,11 @@ function Scene(type,o,done){
         for(const e of E)if(!e.dec&&(e.role==='mate'||e===hd?.cr||e===A||sc.rcv?.includes(e)||e.cov))include(e.x);
       }
       tx=(x0+x1)*.5;
-      z=Math.min(z,324/(x1-x0||1),inRange?(flip?372:364)/(fm.y-GY+70):1);
-      if(type==='drib')z=.94;
+      const reach=Math.max(fm.y,bb.y)-GY;
+      const fit=inRange?(flip?372:396)/(reach+52):Infinity;
+      z=Math.min(z,324/(x1-x0||1),fit);
+      if(wide)z=Math.min(z,.94);
+      if(type==='drib')z=tight?1.24:wide?.94:1.08;
       ty=inRange?(GY+fm.y)*.5+34:fm.y-(flip?-1:1)*(type==='drib'?86:50);
       if(type==='int')ty=(fm.y+bb.y)*.5;
       if(type==='run')ty=(sc.line+bb.y)*.5;
@@ -2967,16 +2971,17 @@ function Scene(type,o,done){
       tx=mix(fm.x,bb.x,rp?.94:.88)+(bb.vx||0)*lead;
       ty=bb.y-(flip?-1:1)*(bb.z*.8+42)+(bb.vy||0)*lead;
       z=rp?1.17:sc.ph==='mate'?1.05:sc.ph==='tk'?.99:1.04;
+      z*=tight?1.27:wide?.92:1.08;
       if(rp&&bb.net)ty=GY+65;
       if(celebrating){
         const star=shooter==='me'?fm:rec||fm;
-        tx=star.x;ty=star.y;z=1.04+.43*easeStep((resT-.42)/.75);
+        tx=star.x;ty=star.y;z=(tight?1.32:1.04)+.32*easeStep((resT-.42)/.75);
       }
     }
-    z=clamp(z,.56,1.5);
-    if(quiet())z=Math.min(.94,z);
+    z=clamp(z,.56,1.65);
+    if(quiet())z=Math.min(tight?1.25:1,z);
     const k=!cam.init?1:follow(followBall?8.8:5,paintDt);
-    cam.z=mix(cam.z,z,!cam.init?1:follow(6,paintDt));
+    cam.z=mix(cam.z,z,!cam.init||quiet()?1:follow(6,paintDt));
     cam.x=mix(cam.x,tx,k);cam.y=mix(cam.y,ty,k);cam.init=true;
     const hw=W*.5/cam.z,hh=H*.5/cam.z;
     if(!celebrating){
@@ -3552,17 +3557,49 @@ function matchCard(c){
   panelText(c,footer,CX,56,11,ICE,'center',299);
   c.restore();
 }
+// Match presentation is independent of career saves and simulation coordinates.
+const liveCameras=new WeakMap(),cameraModes=['Close','Balanced','Wide'];
+let cameraMode='Close';
+try{
+  const saved=localStorage.getItem('ts-camera-v1');
+  if(cameraModes.includes(saved))cameraMode=saved;
+}catch{}
+function matchCamera(match,K,dt){
+  const ball=match.ball,hero=match.pl[0][match.mi];
+  const on=!match.off&&!(match.bench&&match.min<match.on);
+  const focus=on?hero:ball;
+  const wide=match.intro||match.st==='ft'||cameraMode==='Wide';
+  const preferred=cameraMode==='Close'?1.55:1.24;
+  const zoom=wide?K:Math.min(preferred,296/(Math.abs(ball.x-focus.x)||1),435/(Math.abs(ball.y-focus.y)||1));
+  const prev=liveCameras.get(match);
+  const k=prev&& !quiet()?follow(5,dt):1;
+  const z=Math.min(zoom,mix(prev?.z??zoom,zoom,k));
+  // Keep the ball and the player's marker inside the frame during a quick switch of play.
+  function axis(a,b,centre,old,half,room){
+    const travel=half*(1/K-1/z);
+    const target=mix(old??centre,mix(a,b,.30),k);
+    const safe=clamp(target,Math.max(a,b)-room/z,Math.min(a,b)+room/z);
+    return clamp(safe,centre-travel,centre+travel);
+  }
+  const cam={z,x:axis(ball.x,focus.x,180,prev?.x,180,148),
+    y:axis(ball.y,focus.y,289,prev?.y,258,218)};
+  liveCameras.set(match,cam);
+  return cam;
+}
 function mDraw(c){
   if(M.scene){M.scene.draw(c);return}
   c.clearRect(0,0,W,H);SNOWB=M.weather=='snow';if(!M.gr)M.gr=groundOf();const GR=M.gr,K=pitchK(GR.gs),t0=M.t||0;
+  const camera=matchCamera(M,K,paintDt);
+  c.save();c.translate(180,302);c.scale(camera.z/K,camera.z/K);
+  c.translate(-180+(180-camera.x)*K,-302+(289-camera.y)*K);
   {const jump=!quiet()&&M.flash&&M.flash.t<1.6?Math.abs(Math.sin(M.flash.t*18))*1.2:0;c.drawImage(crowdBG(GR.gs,GR.hc,GR.ac,M.night,GR.md),0,-jump,W,H)}
   if(M.final||M.race){const x0=180-170*K,x1=180+170*K,y0=302-265*K,y1=302+265*K,d=GSD[GR.gs];for(let i=0;i<22;i++){const side=i%2,y=y0+(i/22)*(y1-y0)+8,x=side?x1+d*.5:x0-d*.5,w=Math.sin(t0*6+i)*2.2;if(M.final){c.fillStyle='#d5dbe3';c.fillRect(x-.4,y-5,.8,8);c.fillStyle=i%4<2?GR.hc:'#f4f6f8';c.beginPath();c.moveTo(x,y-5);c.lineTo(x+(side?-1:1)*(7+w),y-3.5);c.lineTo(x,y-1.5);c.fill()}}
     if(M.race){c.save();setFont(c,900,6.5,'expanded');c.textAlign='center';for(const [x,rot] of [[x0-d*.5,-Math.PI/2],[x1+d*.5,Math.PI/2]]){c.save();c.translate(x,302);c.rotate(rot);c.fillStyle=GR.hc;c.fillRect(-60,-5,120,10);c.fillStyle=onC(GR.hc);c.fillText('CHAMPIONS ELECT',0,2.4);c.restore()}c.restore()}}
   c.save();c.translate(180,302);c.scale(K,K);c.translate(-180,-289);c.drawImage(fullBG(M.night,SNOWB,M.gd?M.gd.pat:0,M.gd?M.gd.hue:0),20,48,680,1060,10,24,340,530);
-  BALLP=M.ball;for(const t of M.pl)for(const p of t)drawP(c,p,.57,t0);
+  BALLP=M.ball;for(const t of M.pl)for(const p of t)drawP(c,p,cameraMode==='Close'?.65:.57,t0);
   const me=M.pl[0][M.mi],away=M.off||(M.bench&&M.min<M.on);if(away)pill(c,M.off?(OFFWHY[M.offWhy]||'You have been taken off'):'You are on the bench',180,290,'#e03e3e','#fff',12);
   else{playerMark(c,me,t0,true);pill(c,'YOU',me.x,me.y-23,INK,SUN,9.5)}
-  drawBall(c,{x:M.ball.x,y:M.ball.y,z:0,mini:true});c.restore();weatherFx(c,M,M.t||0);
+  drawBall(c,{x:M.ball.x,y:M.ball.y,z:0,mini:true});c.restore();c.restore();weatherFx(c,M,M.t||0);
   plate(c,0,0,W,21,0,INK);panelText(c,MT()+'  ↑',CX,15,11,ICE,'center',240);
   if(M.flash){
     const us=M.flash.side==='us';
@@ -4762,7 +4799,13 @@ const ACT={
   close(){closeSheet();render()},
   kick(){if(tired())return skipMatch();if(preAnn())return;const fx=fixture();if(fx&&fx.tour&&S.natCap&&S.ccFi!=S.fi&&!S.ban&&!S.inj){S.ccFi=S.fi;return sheet(`<h2>Captain's call</h2><div class="big" style="font-size:24px">${S.nat} v ${fx.opp}, ${fx.label.replace(S.tour.n+' ','')}</div><p class="sub">The squad are looking to their captain. How do you lead them today?</p><button class="tile" style="background:var(--panel2)" data-act="capCall" data-arg="rally"><span class="nm">Rousing team talk</span><span class="sub">Fire them up. The team play with more belief.</span></button><button class="tile" style="background:var(--panel2)" data-act="capCall" data-arg="example"><span class="nm">Lead by example</span><span class="sub">Say little, do everything. You start the match flying.</span></button><button class="tile" style="background:var(--panel2)" data-act="capCall" data-arg="young"><span class="nm">Look after the young players</span><span class="sub">Calm the nerves. The crowd and the squad love you for it.</span></button>`)}const q=preQ();if(q)return pressSheet(q,'pre');preMatch()},
   capCall(k){S.cc={k,fi:S.fi};save();closeSheet();const q=preQ();if(q)return pressSheet(q,'pre');preMatch()},tipOk(){closeSheet();M.hold=false;const g=M.wait;M.wait=null;g&&g()},
-  pause(){if(!M||M.hold||M.st=='ft')return;dropGrip();M.hold=true;sheet(`<h2>${M.label}</h2><div class="big">Paused</div><p class="sub">Target: ${M.obj[0].toLowerCase()}. Rating so far ${M.rating.toFixed(1)}.</p><button class="btn" data-act="unpause">Resume</button>`)},unpause(){closeSheet();if(M)M.hold=false},
+  cameraView(){
+    cameraMode=cameraModes[(cameraModes.indexOf(cameraMode)+1)%cameraModes.length];
+    try{localStorage.setItem('ts-camera-v1',cameraMode)}catch{}
+    if(M)liveCameras.delete(M);
+    $('#modal [data-act="cameraView"]').textContent='Camera · '+cameraMode;
+  },
+  pause(){if(!M||M.hold||M.st=='ft')return;dropGrip();M.hold=true;sheet(`<h2>${M.label}</h2><div class="big">Paused</div><p class="sub">Target: ${M.obj[0].toLowerCase()}. Rating so far ${M.rating.toFixed(1)}.</p><button class="btn s" data-act="cameraView">Camera · ${cameraMode}</button><button class="btn" data-act="unpause">Resume</button>`)},unpause(){closeSheet();if(M)M.hold=false},
   homelife(){if(!S.acts)return;S.acts--;const q=[sgnTxt('Family',bump(S.rel,'fam',5)),S.rel.part!=null?sgnTxt('partner',bump(S.rel,'part',5)):'',sgnTxt('morale',bump(S,'morale',3)),sgnTxt('energy',bump(S,'energy',8))].filter(Boolean);save();render();toast('A day at home'+(q.length?'. '+q.join(', '):''))},
   life(i){const fx=LEV.c[i][1],nm={fam:'Family',part:'Partner',boss:'Boss',team:'Squad',fans:'Fans',morale:'Morale',energy:'Energy',rep:'Reputation'},out=[],soft=v=>v>0?Math.round(v*.6):v;
     for(const k in fx){const v=fx[k];if(k=='spon'){if(S.spon&&S.rel.spon!=null){const d=bump(S.rel,'spon',v);if(d)out.push(sgnTxt('Sponsor',d))}continue}if(k=='kidUp'){const kd=sqR('kid');if(kd){kd.men=(kd.men||0)+1;out.push(kd.n.split(' ')[0]+' will not forget it')}continue}if(k=='bench'){S.benchF=v;out.push('You start the next match on the bench');continue}if(k=='benchR'){if(Math.random()<v){S.benchF=1;out.push('Not enough this time. You start on the bench')}else out.push('The boss keeps you in the side');continue}if(k=='meet'){S.rel.part=42;out.push('You hit it off. You are seeing someone');S.hl=[`${S.name} spotted on a date`,`Our photographer caught ${S.name} at a quiet restaurant in town with a mystery date. Friends say the pair have been inseparable for weeks. The fans approve.`];setTimeout(()=>{if(S&&!M&&$('#modal').hidden&&S.hl)paperSheet()},1500)}else if(k=='cashW'){const a=Math.round(S.con.wage*v);S.cash=Math.max(0,S.cash+a);out.push((a>0?'+':'')+fm(a))}
